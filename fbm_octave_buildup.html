@@ -1,0 +1,240 @@
+
+<style>
+canvas{display:block;border-radius:8px;}
+.oct-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;}
+.oct-card{border:0.5px solid var(--color-border-tertiary);border-radius:var(--border-radius-md);padding:8px;background:var(--color-background-secondary);cursor:pointer;transition:border-color .15s;}
+.oct-card.active{border-color:#1D9E75;border-width:1.5px;}
+.oct-card canvas{width:100%;border-radius:4px;}
+.oct-lbl{font-size:11px;font-weight:500;color:var(--color-text-secondary);margin:5px 0 1px;text-align:center;}
+.oct-sub{font-size:10px;color:var(--color-text-tertiary);text-align:center;font-family:var(--font-mono,monospace);}
+.result-wrap{border:0.5px solid var(--color-border-tertiary);border-radius:var(--border-radius-lg);padding:10px;background:var(--color-background-secondary);margin-bottom:10px;}
+.result-lbl{font-size:11px;font-weight:500;color:var(--color-text-secondary);text-transform:uppercase;letter-spacing:.05em;margin:0 0 8px;}
+.ctrl-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;}
+.ctrl-lbl{font-size:13px;color:var(--color-text-secondary);min-width:90px;}
+.ctrl-val{font-size:13px;font-weight:500;font-family:var(--font-mono,monospace);min-width:36px;color:var(--color-text-primary);}
+.info-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;}
+.info-chip{font-size:11px;padding:3px 8px;border-radius:20px;background:var(--color-background-primary);border:0.5px solid var(--color-border-secondary);color:var(--color-text-secondary);font-family:var(--font-mono,monospace);}
+.info-chip span{color:var(--color-text-primary);font-weight:500;}
+</style>
+
+<div class="ctrl-row">
+  <span class="ctrl-lbl">Persistence μ</span>
+  <input type="range" min="20" max="80" value="50" id="persist" step="1" style="flex:1" oninput="onPersist()">
+  <span class="ctrl-val" id="persistVal">0.50</span>
+  <button onclick="regenGrads()">New terrain ↺</button>
+</div>
+
+<p style="font-size:13px;color:var(--color-text-secondary);margin:0 0 8px;">Click any octave card to see the result up to that layer:</p>
+<div class="oct-grid" id="octGrid"></div>
+
+<div class="result-wrap">
+  <p class="result-lbl" id="resultLbl">Sum of octaves 1–1</p>
+  <canvas id="resultCvs" width="640" height="120" style="width:100%;border-radius:6px;"></canvas>
+  <div class="info-row" id="infoRow"></div>
+</div>
+
+<div class="result-wrap">
+  <p class="result-lbl">Why this is self-similar (the fractal part)</p>
+  <canvas id="zoomCvs" width="640" height="90" style="width:100%;border-radius:6px;"></canvas>
+  <p style="font-size:12px;color:var(--color-text-tertiary);margin:6px 0 0;">Blue = full terrain &nbsp;|&nbsp; Orange = zoomed-in section scaled to match — the shapes are statistically identical. That is self-similarity.</p>
+</div>
+
+<script>
+(function(){
+const D=matchMedia('(prefers-color-scheme:dark)').matches;
+const W=512,OCT=6;
+let grads=[],persist=0.5,activeOct=OCT;
+const fade=t=>t*t*t*(t*(t*6-15)+10);
+const lerp=(a,b,t)=>a+(b-a)*t;
+const dot=(a,dx,dy)=>Math.cos(a)*dx+Math.sin(a)*dy;
+const GS=W+2;
+
+function initGrads(){
+  grads=[];
+  for(let i=0;i<GS;i++){const r=[];for(let j=0;j<GS;j++)r.push(Math.random()*Math.PI*2);grads.push(r);}
+}
+
+function perlin1D(x,freq){
+  const sx=x*freq;
+  const ix=Math.floor(sx)%GS,fx=sx-Math.floor(sx);
+  const ix1=(ix+1)%GS;
+  const u=fade(fx);
+  return lerp(dot(grads[0][ix],fx,0),dot(grads[0][ix1],fx-1,0),u);
+}
+
+function buildOctave(oct,pers){
+  const amp=Math.pow(pers,oct-1);
+  const freq=Math.pow(2,oct-1);
+  const vals=new Float32Array(W);
+  for(let x=0;x<W;x++)vals[x]=perlin1D(x/W,freq)*amp;
+  return{vals,amp,freq,oct};
+}
+
+function normalize(arr){
+  let mn=Infinity,mx=-Infinity;
+  for(const v of arr){if(v<mn)mn=v;if(v>mx)mx=v;}
+  return{norm:arr.map(v=>(v-mn)/(mx-mn)||0),mn,mx};
+}
+
+function drawLine(ctx,vals,w,h,col,lw=1.5,fill=false){
+  const{norm}=normalize(vals);
+  ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.lineJoin='round';
+  ctx.beginPath();
+  norm.forEach((v,x)=>{
+    const px=x/vals.length*w,py=(1-v)*(h-4)+2;
+    x===0?ctx.moveTo(px,py):ctx.lineTo(px,py);
+  });
+  ctx.stroke();
+  if(fill){
+    ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();
+    ctx.fillStyle=col.replace(')',',0.15)').replace('rgb','rgba');
+    ctx.fill();
+  }
+}
+
+function makeSum(upTo){
+  const sum=new Float32Array(W);
+  for(let o=1;o<=upTo;o++){
+    const{vals}=buildOctave(o,persist);
+    for(let x=0;x<W;x++)sum[x]+=vals[x];
+  }
+  return sum;
+}
+
+function drawSmall(cvs,vals){
+  const ctx=cvs.getContext('2d');
+  const w=cvs.width,h=cvs.height;
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle=D?'#1a1a18':'#f5f4f0';
+  ctx.fillRect(0,0,w,h);
+  drawLine(ctx,vals,w,h,D?'#5DCAA5':'#0F6E56',1.5,true);
+}
+
+function buildCards(){
+  const grid=document.getElementById('octGrid');
+  grid.innerHTML='';
+  for(let o=1;o<=OCT;o++){
+    const{vals,amp,freq}=buildOctave(o,persist);
+    const card=document.createElement('div');
+    card.className='oct-card'+(o===activeOct?' active':'');
+    card.id='card'+o;
+    const cvs=document.createElement('canvas');
+    cvs.width=120;cvs.height=60;
+    drawSmall(cvs,vals);
+    const lbl=document.createElement('p');lbl.className='oct-lbl';lbl.textContent='Octave '+o;
+    const sub=document.createElement('p');sub.className='oct-sub';
+    sub.textContent='amp='+amp.toFixed(3)+'  freq='+freq;
+    card.appendChild(cvs);card.appendChild(lbl);card.appendChild(sub);
+    card.onclick=()=>selectOct(o);
+    grid.appendChild(card);
+  }
+}
+
+function selectOct(o){
+  activeOct=o;
+  document.querySelectorAll('.oct-card').forEach((c,i)=>c.classList.toggle('active',i+1===o));
+  drawResult();
+}
+
+function drawResult(){
+  const cvs=document.getElementById('resultCvs');
+  const ctx=cvs.getContext('2d');
+  const w=cvs.width,h=cvs.height;
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle=D?'#1a1a18':'#f5f4f0';
+  ctx.fillRect(0,0,w,h);
+
+  const colors=D?
+    ['rgba(93,202,165,.35)','rgba(127,119,221,.35)','rgba(239,159,39,.35)','rgba(240,153,123,.35)','rgba(135,135,128,.35)','rgba(212,83,126,.35)']:
+    ['rgba(15,110,86,.35)','rgba(83,74,183,.35)','rgba(186,117,23,.35)','rgba(153,60,29,.35)','rgba(95,94,90,.35)','rgba(153,53,86,.35)'];
+  
+  for(let o=1;o<activeOct;o++){
+    const{vals}=buildOctave(o,persist);
+    const{norm}=normalize(makeSum(activeOct));
+    const{norm:on}=normalize(vals);
+    const rng=norm.reduce((acc,v,i)=>({mn:Math.min(acc.mn,v),mx:Math.max(acc.mx,v)}),{mn:Infinity,mx:-Infinity});
+    const mapped=on.map((v,i)=>{
+      const sum=makeSum(activeOct);
+      const{norm:sn}=normalize(sum);
+      return sn[i];
+    });
+    ctx.strokeStyle=colors[o-1];ctx.lineWidth=1;ctx.lineJoin='round';
+    const{norm:octN}=normalize(buildOctave(o,persist).vals);
+    ctx.beginPath();
+    octN.forEach((v,x)=>{
+      const scale=Math.pow(persist,o-1);
+      const py=h/2-(v-0.5)*scale*h*0.85;
+      x===0?ctx.moveTo(x/W*w,py):ctx.lineTo(x/W*w,py);
+    });
+    ctx.stroke();
+  }
+
+  const sum=makeSum(activeOct);
+  const{norm}=normalize(sum);
+  ctx.strokeStyle=D?'#9FE1CB':'#085041';ctx.lineWidth=2;ctx.lineJoin='round';
+  ctx.beginPath();
+  norm.forEach((v,x)=>{const py=(1-v)*(h-6)+3;x===0?ctx.moveTo(x/W*w,py):ctx.lineTo(x/W*w,py);});
+  ctx.stroke();
+
+  document.getElementById('resultLbl').textContent=
+    activeOct===1?'Octave 1 only — smooth, no small detail':'Sum of octaves 1–'+activeOct+(activeOct===OCT?' — fully fractal terrain':'');
+
+  const chips=[];
+  for(let o=1;o<=activeOct;o++){
+    const amp=Math.pow(persist,o-1).toFixed(3);
+    const freq=Math.pow(2,o-1);
+    chips.push(`<span class="info-chip">oct ${o}: amp=<span>${amp}</span> freq=<span>${freq}</span></span>`);
+  }
+  document.getElementById('infoRow').innerHTML=chips.join('');
+
+  drawZoom(sum);
+}
+
+function drawZoom(sum){
+  const cvs=document.getElementById('zoomCvs');
+  const ctx=cvs.getContext('2d');
+  const w=cvs.width,h=cvs.height;
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle=D?'#1a1a18':'#f5f4f0';ctx.fillRect(0,0,w,h);
+
+  const half=Math.floor(W/4);
+  const start=Math.floor(W/8);
+  const full=Array.from(sum);
+  const zoomed=full.slice(start,start+half);
+
+  const drawSeg=(vals,col,lw,yoff=0)=>{
+    const mn=Math.min(...vals),mx=Math.max(...vals),rng=mx-mn||1;
+    ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.lineJoin='round';
+    ctx.beginPath();
+    vals.forEach((v,x)=>{
+      const px=x/vals.length*w,py=yoff+(1-(v-mn)/rng)*(h/2-8)+4;
+      x===0?ctx.moveTo(px,py):ctx.lineTo(px,py);
+    });
+    ctx.stroke();
+  };
+
+  const mn=Math.min(...full),mx=Math.max(...full);
+  const norm=full.map(v=>(v-mn)/(mx-mn));
+  const normZ=zoomed.map(v=>(v-mn)/(mx-mn));
+
+  drawSeg(norm,D?'#5DCAA5':'#0F6E56',1.5,0);
+  ctx.strokeStyle=D?'rgba(255,255,255,.2)':'rgba(0,0,0,.15)';ctx.lineWidth=0.5;ctx.setLineDash([]);
+  ctx.beginPath();ctx.moveTo(0,h/2);ctx.lineTo(w,h/2);ctx.stroke();
+  drawSeg(normZ,D?'#EF9F27':'#BA7517',1.5,h/2);
+
+  ctx.fillStyle=D?'rgba(255,255,255,.3)':'rgba(0,0,0,.25)';
+  ctx.font='10px sans-serif';ctx.textAlign='left';
+  ctx.fillText('full terrain',4,12);
+  ctx.fillText('zoomed section (25% of terrain, rescaled)',4,h/2+12);
+}
+
+window.onPersist=function(){
+  persist=document.getElementById('persist').value/100;
+  document.getElementById('persistVal').textContent=persist.toFixed(2);
+  buildCards();drawResult();
+};
+window.regenGrads=function(){initGrads();buildCards();drawResult();};
+
+initGrads();buildCards();drawResult();
+})();
+</script>
